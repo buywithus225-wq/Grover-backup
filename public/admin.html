@@ -14,7 +14,7 @@ button { background: #8b5cf6; cursor: pointer; font-weight: bold; border: none; 
 .tab-btn.active { background: #8b5cf6; }
 .tab-content { display: none; }
 .tab-content.active { display: block; }
-.list-item { background: #111; padding: 10px; border-radius: 6px; margin-bottom: 8px; display: flex; justify-content: space-between; font-size: 12px; }
+.list-item { background: #111; padding: 10px; border-radius: 6px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -40,26 +40,28 @@ button { background: #8b5cf6; cursor: pointer; font-weight: bold; border: none; 
 
     <div id="tab-leaderboard" class="tab-content">
       <div id="userList"></div>
-      <div style="display:flex; gap:5px;">
+      <div style="display:flex; gap:5px; margin-top:10px;">
         <input type="text" id="fakeName" placeholder="Name">
         <input type="number" id="fakeRefs" placeholder="Refs">
         <button onclick="addFakeUser()" style="width:auto;">+</button>
       </div>
     </div>
 
+    <!-- UPDATED TASKS TAB -->
     <div id="tab-tasks" class="tab-content">
       <div id="taskList"></div>
-      <div style="display:flex; gap:5px;">
-        <input type="text" id="taskName" placeholder="Name">
-        <input type="number" id="taskReward" placeholder="Reward">
-        <button onclick="addTask()" style="width:auto;">+</button>
+      <div style="margin-top:10px; border-top: 1px solid #333; padding-top: 10px;">
+        <input type="text" id="taskName" placeholder="Task Name (e.g. Join Telegram)">
+        <input type="number" id="taskReward" placeholder="Reward (e.g. 500)">
+        <input type="text" id="taskLink" placeholder="Link (e.g. https://t.me/...)">
+        <button onclick="addTask()">Add Task</button>
       </div>
     </div>
 
     <div id="tab-economy" class="tab-content">
       <h3 style="font-size:14px; margin-bottom:10px;">Global Settings</h3>
       <input type="text" id="announcementInput" placeholder="Global Announcement">
-<button onclick="saveSettings()">Save Settings</button>
+      <button onclick="saveSettings()">Save Settings</button>
       <input type="text" id="prizePool" placeholder="Prize Pool (TON)">
       <button onclick="saveSettings()">Save Prize Pool</button>
     </div>
@@ -104,22 +106,37 @@ async function loadData() {
   const res = await fetch(API + '/api/admin/data');
   const data = await res.json();
   adminData = data;
+  
+  // Ensure tasks and fakeUsers arrays exist even if backend returns null
+  if(!adminData.tasks) adminData.tasks = [];
+  if(!adminData.fakeUsers) adminData.fakeUsers = [];
+
   document.getElementById('prizePool').value = adminData.prizePool || '50';
+  document.getElementById('announcementInput').value = adminData.announcement || '';
+  
   renderTasks();
   renderFakeUsers();
 }
 
+// UPDATED RENDER TASKS to show the link
 function renderTasks() {
   const tl = document.getElementById('taskList'); tl.innerHTML = '';
   (adminData.tasks || []).forEach((t, i) => {
-    tl.innerHTML += `<div class="list-item"><div>${t.name} (+${t.reward})</div><button style="width:auto; background:#ef4444; padding:4px 8px;" onclick="removeTask(${i})">X</button></div>`;
+    tl.innerHTML += `
+      <div class="list-item">
+        <div>
+          <b style="color:#00d4ff;">${t.name}</b> (+${t.reward} GROV)<br>
+          <span style="color:#777; font-size:10px; word-break:break-all;">${t.link ? t.link : 'No Link'}</span>
+        </div>
+        <button style="width:auto; background:#ef4444; padding:4px 8px; margin:0;" onclick="removeTask(${i})">X</button>
+      </div>`;
   });
 }
 
 function renderFakeUsers() {
   const ul = document.getElementById('userList'); ul.innerHTML = '';
   (adminData.fakeUsers || []).forEach((u, i) => {
-    ul.innerHTML += `<div class="list-item"><div>${u.name} (${u.refs} refs)</div><button style="width:auto; background:#ef4444; padding:4px 8px;" onclick="removeFakeUser(${i})">X</button></div>`;
+    ul.innerHTML += `<div class="list-item"><div>${u.name} (${u.refs} refs)</div><button style="width:auto; background:#ef4444; padding:4px 8px; margin:0;" onclick="removeFakeUser(${i})">X</button></div>`;
   });
 }
 
@@ -134,15 +151,22 @@ async function saveSettings() {
   alert('Settings Saved! They will now reflect in the app.');
 }
 
+// UPDATED ADD TASK function
 async function addTask() {
   const name = document.getElementById('taskName').value;
   const reward = parseInt(document.getElementById('taskReward').value);
-  if (!name || !reward) return;
-  adminData.tasks = adminData.tasks || [];
-  adminData.tasks.push({ name, reward });
-  await saveSettings(); renderTasks();
+  const link = document.getElementById('taskLink').value; // GET LINK
+  
+  if (!name || !reward) return alert("Please fill in Task Name and Reward");
+  
+  adminData.tasks.push({ name, reward, link }); // SAVE LINK
+  await saveSettings(); 
+  renderTasks();
+  
+  // Clear inputs
   document.getElementById('taskName').value = '';
   document.getElementById('taskReward').value = '';
+  document.getElementById('taskLink').value = '';
 }
 
 async function removeTask(i) {
@@ -154,7 +178,6 @@ async function addFakeUser() {
   const name = document.getElementById('fakeName').value;
   const refs = parseInt(document.getElementById('fakeRefs').value);
   if (!name || !refs) return;
-  adminData.fakeUsers = adminData.fakeUsers || [];
   adminData.fakeUsers.push({ name, refs });
   await saveSettings(); renderFakeUsers();
   document.getElementById('fakeName').value = '';
