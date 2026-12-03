@@ -26,20 +26,13 @@ try {
     throw new Error('Invalid FIREBASE_KEY format');
 }
 
-admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount)
-});
-
+admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
 const db = admin.firestore();
 const app = express();
 
 app.use(cors());
 app.use(express.json({ limit: '100kb' }));
-
-// --- SERVE ADMIN PANEL ---
-app.get('/admin.html', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'admin.html'));
-});
+app.use(express.static(path.join(__dirname, 'public'))); // Serves admin.html
 
 // --- TELEGRAM AUTH ---
 function verifyTelegramData(initData) {
@@ -96,6 +89,43 @@ app.post('/api/sync', requireTelegramUser, async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: 'Server Error' }); }
 });
 
+// 🏆 NEW: Add Referral (Called when a new user joins via invite link)
+app.post('/api/add-referral', async (req, res) => {
+    try {
+        const { inviterCode } = req.body;
+        if (!inviterCode) return res.json({ success: false });
+        
+        const snapshot = await db.collection('users').where('referralCode', '==', inviterCode).get();
+        if (!snapshot.empty) {
+            const inviterDoc = snapshot.docs[0];
+            const currentCount = inviterDoc.data().referralCount || 0;
+            await inviterDoc.ref.update({ referralCount: currentCount + 1 });
+            return res.json({ success: true });
+        }
+        res.json({ success: false });
+    } catch (error) { res.status(500).json({ error: 'Server Error' }); }
+});
+
+// 🏆 NEW: Global Leaderboard (Combines Fake Users + Real Users)
+app.get('/api/leaderboard', async (req, res) => {
+  try {
+    const settingsDoc = await db.collection('settings').doc('global').get();
+    const fakeUsers = settingsDoc.exists ? (settingsDoc.data().fakeUsers || []) : [];
+
+    const usersSnapshot = await db.collection('users').orderBy('referralCount', 'desc').limit(50).get();
+    const realUsers = [];
+    usersSnapshot.forEach(doc => {
+      const data = doc.data();
+      realUsers.push({ name: data.firstName || 'Grover User', refs: data.referralCount || 0, userId: doc.id });
+    });
+
+    const allUsers = [...fakeUsers.map(u => ({ ...u, userId: 'fake_' + u.name })), ...realUsers];
+    allUsers.sort((a, b) => b.refs - a.refs);
+    
+    res.json(allUsers);
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+
 // Claim Mining
 app.post('/api/claim', requireTelegramUser, async (req, res) => {
     try {
@@ -111,9 +141,7 @@ app.post('/api/claim', requireTelegramUser, async (req, res) => {
             const lastClaimTime = Number(data.lastClaimTime || 0);
             const elapsed = now - lastClaimTime;
 
-            if (elapsed < DAY_MS) {
-                return { status: 400, body: { success: false, error: 'Mining not ready', remainingMs: DAY_MS - elapsed } };
-            }
+            if (elapsed < DAY_MS) return { status: 400, body: { success: false, error: 'Mining not ready', remainingMs: DAY_MS - elapsed } };
 
             const vipLevel = Math.min(6, Math.max(1, Math.floor(Number(data.vipLevel) || 1)));
             const reward = 5 * vipLevel;
@@ -123,27 +151,21 @@ app.post('/api/claim', requireTelegramUser, async (req, res) => {
             return { status: 200, body: { success: true, reward, newBalance, nextClaimAt: now + DAY_MS } };
         });
 
-        // Trigger notification after successful claim
-        if (result.status === 200) {
-            setTimeout(() => { sendMiningNotification(userId); }, DAY_MS);
-        }
-
+        if (result.status === 200) setTimeout(() => { sendMiningNotification(userId); }, DAY_MS);
         res.status(result.status).json(result.body);
     } catch (error) { res.status(500).json({ success: false, error: 'Server Error' }); }
 });
 
-// Pay Entry Fee (Gives 100 Bonus)
+// Pay Entry Fee
 app.post('/api/pay', requireTelegramUser, async (req, res) => {
     try {
         const userId = String(req.telegramUser.id);
         const userRef = db.collection('users').doc(userId);
         const doc = await userRef.get();
         
-        if (!doc.exists || doc.data().hasPaid === false) {
-            await userRef.set({ hasPaid: true, balance: 100 }, { merge: true });
-        } else {
-            await userRef.set({ hasPaid: true }, { merge: true });
-        }
+        if (!doc.exists || doc.data().hasPaid === false) await userRef.set({ hasPaid: true, balance: 100 }, { merge: true });
+        else await userRef.set({ hasPaid: true }, { merge: true });
+        
         res.json({ success: true, message: "Payment saved" });
     } catch (error) { res.status(500).json({ success: false, error: "Server Error" }); }
 });
@@ -163,8 +185,7 @@ app.post('/api/p2p', requireTelegramUser, async (req, res) => {
         const totalDeducted = amount + fee;
         if (senderData.balance < totalDeducted) return res.status(400).json({ success: false, error: 'Insufficient balance' });
 
-        const usersRef = db.collection('users');
-        const snapshot = await usersRef.where('referralCode', '==', recipientCode).get();
+        const snapshot = await db.collection('users').where('referralCode', '==', recipientCode.toUpperCase()).get();
         if (snapshot.empty) return res.status(404).json({ success: false, error: 'Recipient not found' });
 
         const recipientDoc = snapshot.docs[0];
@@ -173,7 +194,6 @@ app.post('/api/p2p', requireTelegramUser, async (req, res) => {
         await db.runTransaction(async (t) => {
             t.update(senderRef, { balance: senderData.balance - totalDeducted });
             t.update(db.collection('users').doc(recipientDoc.id), { balance: recipientData.balance + amount });
-            
             t.set(db.collection('transactions').doc(), { type: 'P2P Sent', userId: senderId, amount: amount, fee: fee, to: recipientCode, date: Date.now() });
             t.set(db.collection('transactions').doc(), { type: 'P2P Received', userId: recipientDoc.id, amount: amount, from: senderData.referralCode, date: Date.now() });
         });
@@ -182,7 +202,7 @@ app.post('/api/p2p', requireTelegramUser, async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: 'Server Error' }); }
 });
 
-// Deduct GROV (Mystery Box / Scratch Card)
+// Deduct GROV
 app.post('/api/deduct-grov', requireTelegramUser, async (req, res) => {
     try {
         const { amount, action } = req.body;
@@ -202,7 +222,7 @@ app.post('/api/deduct-grov', requireTelegramUser, async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: 'Server Error' }); }
 });
 
-// Request Withdrawal (Pending)
+// Request Withdrawal
 app.post('/api/withdraw', requireTelegramUser, async (req, res) => {
     try {
         const { amount, walletAddress } = req.body;
@@ -223,7 +243,7 @@ app.post('/api/withdraw', requireTelegramUser, async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: 'Server Error' }); }
 });
 
-// Get Transactions (History)
+// Get Transactions
 app.post('/api/transactions', requireTelegramUser, async (req, res) => {
     try {
         const userId = String(req.telegramUser.id);
@@ -272,27 +292,6 @@ app.post('/api/admin/reject-withdrawal', async (req, res) => {
     } catch (e) { res.status(500).json({ error: 'Server Error' }); }
 });
 
-// --- 24-HOUR PUSH NOTIFICATION ---
-async function sendMiningNotification(chatId) {
-    try {
-        const message = "⛏️ *Your mining is full!* \n\nTap below to open Grover Miner and claim your GROV!";
-        await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                chat_id: chatId,
-                text: message,
-                parse_mode: 'Markdown',
-                reply_markup: { 
-                    inline_keyboard: [[ 
-                        { text: "💰 Open Grover Miner", web_app: { url: "https://grover-miner-app.onrender.com/" } } 
-                    ]] 
-                }
-            })
-        });
-    } catch (e) { console.log("Notification failed:", e); }
-}
-// --- ADMIN: GET DATA ---
 app.get('/api/admin/data', async (req, res) => {
   try {
     const doc = await db.collection('settings').doc('global').get();
@@ -301,14 +300,13 @@ app.get('/api/admin/data', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Error' }); }
 });
 
-// --- ADMIN: SAVE DATA ---
 app.post('/api/admin/save', async (req, res) => {
   try {
     await db.collection('settings').doc('global').set(req.body, { merge: true });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: 'Error' }); }
 });
-// --- SETTINGS ROUTE (Fetches Tasks, Fake Users, Announcements) ---
+
 app.get('/api/settings', async (req, res) => {
   try {
     const doc = await db.collection('settings').doc('global').get();
@@ -317,41 +315,20 @@ app.get('/api/settings', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Error' }); }
 });
 
-// --- FIXED P2P ROUTE ---
-app.post('/api/p2p', requireTelegramUser, async (req, res) => {
-  try {
-    const { recipientCode, amount } = req.body;
-    const senderId = String(req.telegramUser.id);
-    if (!recipientCode || amount <= 0 || amount > 10000) return res.status(400).json({ success: false, error: 'Invalid data' });
-
-    const senderRef = db.collection('users').doc(senderId);
-    const senderDoc = await senderRef.get();
-    const senderData = senderDoc.data();
-
-    const fee = amount * 0.05;
-    const totalDeducted = amount + fee;
-    if (senderData.balance < totalDeducted) return res.status(400).json({ success: false, error: 'Insufficient balance' });
-
-    // Find recipient (case insensitive)
-    const usersRef = db.collection('users');
-    const snapshot = await usersRef.where('referralCode', '==', recipientCode.toUpperCase()).get();
-    
-    if (snapshot.empty) return res.status(404).json({ success: false, error: 'Recipient not found' });
-
-    const recipientDoc = snapshot.docs[0];
-    const recipientData = recipientDoc.data();
-
-    await db.runTransaction(async (t) => {
-      t.update(senderRef, { balance: senderData.balance - totalDeducted });
-      t.update(db.collection('users').doc(recipientDoc.id), { balance: recipientData.balance + amount });
-      
-      t.set(db.collection('transactions').doc(), { type: 'P2P Sent', userId: senderId, amount: amount, fee: fee, to: recipientCode, date: Date.now() });
-      t.set(db.collection('transactions').doc(), { type: 'P2P Received', userId: recipientDoc.id, amount: amount, from: senderData.referralCode, date: Date.now() });
-    });
-
-    res.json({ success: true, newBalance: senderData.balance - totalDeducted });
-  } catch (error) { res.status(500).json({ success: false, error: 'Server Error' }); }
-});
+// --- 24-HOUR PUSH NOTIFICATION ---
+async function sendMiningNotification(chatId) {
+    try {
+        const message = "⛏️ *Your mining is full!* \n\nTap below to open Grover Miner and claim your GROV!";
+        await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id: chatId, text: message, parse_mode: 'Markdown',
+                reply_markup: { inline_keyboard: [[ { text: "💰 Open Grover Miner", web_app: { url: "https://grover-miner-app.onrender.com/" } } ]] }
+            })
+        });
+    } catch (e) { console.log("Notification failed:", e); }
+}
 
 // --- START SERVER ---
 const PORT = process.env.PORT || 3000;
