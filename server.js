@@ -89,7 +89,7 @@ app.post('/api/sync', requireTelegramUser, async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, error: 'Server Error' }); }
 });
 
-// 🏆 NEW: Add Referral (Called when a new user joins via invite link)
+// 🏆 Add Referral Counter
 app.post('/api/add-referral', async (req, res) => {
     try {
         const { inviterCode } = req.body;
@@ -106,43 +106,24 @@ app.post('/api/add-referral', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Server Error' }); }
 });
 
-// 🏆 NEW: Global Leaderboard (Combines Fake Users + Real Users)
+// 🏆 Global Leaderboard (Combines Fake Users + Real Users)
 app.get('/api/leaderboard', async (req, res) => {
   try {
-    // 1. Fetch fake users from settings
     const settingsDoc = await db.collection('settings').doc('global').get();
     const fakeUsers = settingsDoc.exists ? (settingsDoc.data().fakeUsers || []) : [];
 
-    // 2. Fetch real users from Firestore, sorted by highest referralCount
     const usersSnapshot = await db.collection('users').orderBy('referralCount', 'desc').limit(50).get();
     const realUsers = [];
-    
     usersSnapshot.forEach(doc => {
       const data = doc.data();
-      // Only include real users who have at least 0 referrals
-      if (data.referralCount > 0) {
-        realUsers.push({
-          name: data.firstName || 'Grover User',
-          refs: data.referralCount || 0,
-          userId: doc.id // The Telegram ID
-        });
-      }
+      realUsers.push({ name: data.firstName || 'Grover User', refs: data.referralCount || 0, userId: doc.id });
     });
 
-    // 3. Merge fake users and real users
-    const allUsers = [
-      ...fakeUsers.map(u => ({ ...u, userId: 'fake_' + u.name })), 
-      ...realUsers
-    ];
-    
-    // 4. Sort combined list by highest referrals
+    const allUsers = [...fakeUsers.map(u => ({ ...u, userId: 'fake_' + u.name })), ...realUsers];
     allUsers.sort((a, b) => b.refs - a.refs);
-
+    
     res.json(allUsers);
-  } catch (e) { 
-    console.error("Leaderboard error:", e);
-    res.status(500).json({ error: 'Error' }); 
-  }
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
 });
 
 // Claim Mining
