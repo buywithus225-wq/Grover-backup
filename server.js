@@ -109,21 +109,40 @@ app.post('/api/add-referral', async (req, res) => {
 // 🏆 NEW: Global Leaderboard (Combines Fake Users + Real Users)
 app.get('/api/leaderboard', async (req, res) => {
   try {
+    // 1. Fetch fake users from settings
     const settingsDoc = await db.collection('settings').doc('global').get();
     const fakeUsers = settingsDoc.exists ? (settingsDoc.data().fakeUsers || []) : [];
 
+    // 2. Fetch real users from Firestore, sorted by highest referralCount
     const usersSnapshot = await db.collection('users').orderBy('referralCount', 'desc').limit(50).get();
     const realUsers = [];
+    
     usersSnapshot.forEach(doc => {
       const data = doc.data();
-      realUsers.push({ name: data.firstName || 'Grover User', refs: data.referralCount || 0, userId: doc.id });
+      // Only include real users who have at least 0 referrals
+      if (data.referralCount > 0) {
+        realUsers.push({
+          name: data.firstName || 'Grover User',
+          refs: data.referralCount || 0,
+          userId: doc.id // The Telegram ID
+        });
+      }
     });
 
-    const allUsers = [...fakeUsers.map(u => ({ ...u, userId: 'fake_' + u.name })), ...realUsers];
-    allUsers.sort((a, b) => b.refs - a.refs);
+    // 3. Merge fake users and real users
+    const allUsers = [
+      ...fakeUsers.map(u => ({ ...u, userId: 'fake_' + u.name })), 
+      ...realUsers
+    ];
     
+    // 4. Sort combined list by highest referrals
+    allUsers.sort((a, b) => b.refs - a.refs);
+
     res.json(allUsers);
-  } catch (e) { res.status(500).json({ error: 'Error' }); }
+  } catch (e) { 
+    console.error("Leaderboard error:", e);
+    res.status(500).json({ error: 'Error' }); 
+  }
 });
 
 // Claim Mining
